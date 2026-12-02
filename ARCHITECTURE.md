@@ -2,6 +2,10 @@
 
 `anomalyco/opencode-rune` uses **progressive disclosure** in its folder layout so contributors and agents can ship features without navigating core internals.
 
+## Multi-harness fork
+
+The native product in `apps/agent-gui` owns project threads, harness selection and turn dispatch. Both the workspace default executable and normal launches of `apps/desktop` enter this host. Use the upstream layout below to find reusable components. The upstream sidecar, OpenCode HTTP client and provider plugin hooks describe the inherited application. The target architecture and the responsibilities of each harness adapter are recorded in [Harness integration decisions](docs/harness-integrations.md).
+
 ## 1. Progressive-Disclosure Layout
 
 Start at the top and go deeper only when a feature needs lower-level control. Every workspace member in the root `Cargo.toml` (plus the excluded `apps/browser-engine` sidecar) is listed once below.

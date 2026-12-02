@@ -1,6 +1,5 @@
-//! OpenCode Desktop in Rune: OpenCode's home and session pages in Rune, live against the local OpenCode server or
-//! from a synthetic fixture. Live, it sends prompts, answers permission requests and questions,
-//! stops runs and starts sessions (`--read-only` turns all of that off).
+//! The packaged desktop launches Rune's native multi-harness host.
+//! The upstream views are available to the web target and headless UI stories.
 
 /// mimalloc commits each medium and large page whole when a thread heap takes it; on demand it
 /// commits a page only as blocks are carved from it. Every thread that allocates holds such pages
@@ -264,60 +263,6 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-thread_local! {
-    /// The launch's frame diagnostics, for `quit_last` to drain.
-    static QUIT_DIAGNOSTICS: std::cell::RefCell<Option<diagnostics::Diagnostics>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The windows' last step on the way out (`rune::fast_exit`), on the UI thread once every window's
-/// quit hook ran: the database's last write, the diagnostics' queue, an install-on-quit's helper
-/// (it must exist before this process ends), the launch trace, then a training build's profile.
-/// Rune's fast exit raises every thread to normal priority before the process ends itself, so an
-/// idle one can't hold it.
-#[cfg(not(target_arch = "wasm32"))]
-fn quit_last() {
-    // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
-    plugin_host::finish_app_quit();
-    // Release waiters on local server startup and stop the local daemon when the user turned
-    // off "Keep running in the background" (`opencode#66499`).
-    servers::sidecar::shutdown_on_quit(background_notice::should_stop_service_on_quit());
-    // First, so its threads have left their writes by the time the process ends.
-    browser_pane::installer::quit();
-    #[cfg(feature = "office")]
-    office::quit();
-    rune::marks::mark("browser.engine.stopped");
-    // Landed and closed: the file's lock goes before the update helper takes over.
-    storage::close();
-    rune::marks::mark("storage.flushed");
-    // Nothing of the app's is left to lose: whatever the rest waits on, the process ends within
-    // 2 s, saying what it waited for. A training build (`apps/desktop/scripts/pgo.ps1`) writes ~50 MB of counts
-    // last; on a loaded machine that outlasted 2 s and left truncated, unmergeable files. A macOS
-    // install-on-quit verifies and swaps the staged `.app` before exit.
-    let deadline = if cfg!(pgo_generate) {
-        120
-    } else if updater::installs_on_quit() {
-        60
-    } else {
-        2
-    };
-    rune::exit_deadline(std::time::Duration::from_secs(deadline));
-    // A launch handed on while the app quit claims it now, unless an update replaces it.
-    if !updater::installs_on_quit() {
-        rune::release_instance();
-    }
-    QUIT_DIAGNOSTICS.with(|d| if let Some(d) = d.borrow_mut().take() { d.shutdown() });
-    rune::marks::mark("diagnostics.stopped");
-    // The engine's download had the storage's flush to stop in. What it writes is closed before
-    // the process ends: left open, the process's own teardown closes it, with Defender's scan of a
-    // half-written DLL inside that close (seconds before an update's helper sees the app gone).
-    rune::marks::mark(if browser_pane::installer::quit_wait() { "browser.engine.closed" } else { "browser.engine.open" });
-    updater::finish_quit();
-    rune::marks::mark("quit.update_handed_off");
-    launch::trace::finish(windows::opened());
-    launch::write_profile();
-}
-
 /// Runs the native desktop application entrypoint.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
@@ -363,28 +308,21 @@ pub fn run_native() {
     if genui::skill::maybe_cli() {
         return;
     }
+    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
+    let drive = launch::drive::requested();
+    // Native windows dispatch straight to the application-owned harness host.
+    // Keep upstream headless stories and drive runs available to inspect the reusable UI components.
+    if !headless() && !drive {
+        return rune_agent_gui::run();
+    }
     // The exe's own pages for this launch, asked for at once on a thread instead of one disk
     // read per page fault (a new build's first start, or memory pressure since the last one).
     #[cfg(any(windows, target_os = "linux"))]
     launch::image_pages::ask();
-    // The app's state, read on its own thread beside the instance claim (`storage::start`). A
-    // launch while the app runs hands its links (`deep_links`) to it and ends here.
+    // Upstream headless stories may load saved state and exercise deep links.
     storage::start();
-    // Only an argument on the app's own scheme is a link (`deep_links`): the value of
-    // `--server http://…` isn't one, and a second launch with it still brings the window forward.
     rune::url_schemes([launch::product().scheme()]);
-    // Drive's runs are their own instance, in folders of their own (`launch::drive`).
-    let drive = launch::drive::requested();
-    if !headless() && !drive && !rune::single_instance(&launch::instance_id()) {
-        return launch::trace::finish(0);
-    }
     storage::claimed();
-    // Start/discover the local OpenCode background service (`servers::sidecar`, official
-    // `BackgroundService`) and ask for the first reads now (`launch::head_start`).
-    if !headless() && !drive {
-        servers::sidecar::start();
-        launch::head_start();
-    }
     launch::last_exit::init_hooks();
     notifications::take_activation(rune::extra_args());
     glyph_masks::start();
@@ -436,18 +374,6 @@ pub fn run_native() {
     telemetry::startup("launch.fonts", rune::text::prewarm_system_fonts);
     telemetry::startup("launch.icon", launch::apply_app_icon);
     let diagnostics = diagnostics::Diagnostics::default();
-    if !headless() {
-        launch::defer();
-        rune::marks::mark("windows.launch");
-        // Quitting ends the process right after `quit_last`: no window, GPU device or allocation
-        // is torn down (on Windows that was the graphics drivers' detach, hundreds of ms).
-        QUIT_DIAGNOSTICS.with(|d| *d.borrow_mut() = Some(diagnostics.clone()));
-        rune::fast_exit(quit_last);
-        // Every window saved at the last quit, each with its own tabs (`windows`).
-        windows::launch(diagnostics);
-        quit_last();
-        return;
-    }
     // The harness's `--realtime` probes launch as a window does: the server's first reads
     // wait for `on_ready`, which only a realtime run calls (after its first frame).
     if harness_writes() && realtime() {

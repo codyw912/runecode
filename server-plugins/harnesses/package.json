@@ -1,0 +1,13 @@
+{
+  "name": "opencode-rune-harnesses",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js",
+  "dependencies": {
+    "@agentclientprotocol/sdk": "1.6.0",
+    "cross-spawn": "7.0.6",
+    "nanocode-ts": "https://github.com/nanocodexyz/nanocode-ts/releases/download/build-646164e/nanocode-ts-646164e.tgz",
+    "which": "5.0.0"
+  }
+}

@@ -40,7 +40,7 @@ fi
 scheme=${scheme,,}
 install -Dm755 "$bin" "$root/usr/bin/opencode-rune"
 # Strip opencode-rune, removing ~45 MB of .symtab/.strtab while keeping .eh_frame for panic
-# unwinding. RPM disables __strip globally so bundled opencode-cli's EOF Bun payload stays intact.
+# unwinding.
 if [ "${OPENCODE_RUNE_KEEP_SYMBOLS:-0}" != "1" ]; then
   if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$root/usr/bin/opencode-rune"
@@ -54,12 +54,6 @@ office_out=$("$root/usr/bin/opencode-rune" --office-check 2>&1) || {
   exit 1
 }
 echo "package-linux: $office_out" >&2
-cli_rpm_files=""
-if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
-  bash "$repo_root/scripts/guardrails/run-js.sh" "$repo_root/scripts/fetch-cli.mjs" \
-    --target "linux-$arch" --dest "$root/usr/share/opencode-rune" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
-  cli_rpm_files=$'/usr/share/opencode-rune/opencode-cli\n/usr/share/opencode-rune/opencode-cli.version'
-fi
 icon_assets="$(dirname "$0")/../assets/icon"
 icon_rpm_files=""
 for size in 16 22 24 32 48 64 128 256; do
@@ -208,7 +202,6 @@ $icon_rpm_files
 /usr/$doc/LICENSE
 /usr/$doc/THIRD_PARTY_NOTICES.md
 /usr/$apparmor_src
-$cli_rpm_files
 
 %post
 if command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1; then
@@ -247,7 +240,7 @@ if [ "\$1" = "0" ] && [ -f /etc/apparmor.d/opencode-rune-browser-engine ]; then
   rm -f /etc/apparmor.d/opencode-rune-browser-engine
 fi
 EOF
-# Keep __strip a no-op: opencode-cli is a Bun single-file executable whose payload sits at EOF.
+# The executable has already been stripped according to OPENCODE_RUNE_KEEP_SYMBOLS.
 # Use multi-threaded zstd level 19 payload (RPM 4.14+: Fedora 31+, RHEL 8+, openSUSE, Ubuntu 20.04+).
 rpmbuild -bb --define "_topdir $work/rpm" --define 'debug_package %{nil}' --define '__strip /bin/true' --define '_binary_payload w19T0.zstdio' "$work/app.spec"
 cp "$work/rpm/RPMS/$machine/"*.rpm "$stem.rpm"

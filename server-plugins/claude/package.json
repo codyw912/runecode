@@ -1,0 +1,11 @@
+{
+  "name": "opencode-rune-harness-claude",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js",
+  "dependencies": {
+    "ai-sdk-provider-claude-code": "3.7.1",
+    "which": "5.0.0"
+  }
+}

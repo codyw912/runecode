@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
+default-members = ["apps/agent-gui"]
 members = [
+    "apps/agent-gui",
     "apps/desktop",
     "apps/desktop-library",
     "apps/desktop-thin",

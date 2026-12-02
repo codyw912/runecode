@@ -45,6 +45,8 @@ Application code only. This repo has no automated tests of any kind, and none ge
 
 ## Official app
 
+For the multi-harness fork, follow [the native host and harness decisions](docs/harness-integrations.md) for startup, threads and adapter behavior. The following reference applies to inherited OpenCode UI components.
+
 The official OpenCode desktop app (`https://github.com/anomalyco/opencode`, mostly `packages/app`, `packages/ui`, and `packages/desktop`) is the reference for behaviour.
 
 - **Match it:** when behaviour here differs from it, or a change here would alter what a user sees, read the official source, match it, and cite the file in a comment (e.g. `packages/app/...`).
