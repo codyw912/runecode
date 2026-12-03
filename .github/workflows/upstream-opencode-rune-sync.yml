@@ -249,7 +249,6 @@ jobs:
           VERIFY_OUTCOME: ${{ steps.verify.outcome || 'skipped' }}
         run: |
           set -euo pipefail
-          gh label create "upstream-sync" -R "$GITHUB_REPOSITORY" --description "Upstream sync triage from anomalyco/opencode-rune" --color "1D76DB" --force
 
           REASON="Upstream commits touch shared fork-boundary or diverged paths defined in \`docs/upstream-sync/divergence-policy.json\`."
           CONFLICT_BLOCK=""
@@ -289,6 +288,20 @@ jobs:
           ${RADAR_MD}
           EOF
           )"
+
+          HAS_ISSUES="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.has_issues')"
+          if [ "$HAS_ISSUES" != "true" ]; then
+            {
+              echo "### Upstream Sync Triage Report (Issues Disabled on Fork)"
+              echo ""
+              echo "> GitHub Issues are currently disabled on \`${GITHUB_REPOSITORY}\` (default for forks). Enable **Settings → General → Features → Issues** to receive a deduplicated \`upstream-sync\` Triage Issue automatically."
+              echo ""
+              echo "$ISSUE_BODY"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gh label create "upstream-sync" -R "$GITHUB_REPOSITORY" --description "Upstream sync triage from anomalyco/opencode-rune" --color "1D76DB" --force
 
           EXISTING_ISSUE="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --label "upstream-sync" --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING_ISSUE" ]; then
