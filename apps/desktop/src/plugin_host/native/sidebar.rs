@@ -7,7 +7,7 @@
 
 use opencode_i18n::t;
 use rune::{Align, Cursor, Drag, El, KeyEvent, Phase, PointerPress, PopupAnchor, Tx, col, el, row};
-use rune_luau::NodeArgs;
+use rune_psychoscript::NodeArgs;
 
 use super::p;
 use crate::App;
@@ -253,6 +253,7 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// `ui.panelSidebar(props, { sidebar, main })`.
 pub fn view(a: &mut NodeArgs) -> Result<El, String> {
+    crate::plugin_host::cx::read(crate::plugin_host::cx::Dep::Sidebar);
     crate::plugin_host::cx::with_app(|app| {
         let pal = p(a);
         let id = a.string("id").unwrap_or("panel").to_owned();

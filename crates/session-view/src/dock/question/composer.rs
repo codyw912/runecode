@@ -151,9 +151,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 row_el
                     .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
                         if inside && let Some(f) = asking(s) {
-                            let d = dock(s, &f);
-                            d.active_option = Some(i);
-                            d.keyboard = false;
+                            let (tab, _) = place(s, &f);
+                            if !editing(s, &f, tab) {
+                                let d = dock(s, &f);
+                                d.active_option = Some(i);
+                                d.keyboard = false;
+                            }
                         }
                     })
                     .on_press_tx(move |s: &mut S, tx: &mut Tx| {
@@ -196,18 +199,14 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 
     // Bottom composer card (`question-answer-composer.css:139-171`): raised shadow, no border,
     // 12 pt radius, `bg-layer-01` in dark / `bg-base` in light, 8 pt below the preset card.
-    // Keep `TextEdit::focused` (and any active IME preedit) even while `!on`: Rune drops focus
-    // on commit whenever a text input renders with `edit.focused == false` (`focus.rs:565`).
+    // A typed answer stays visible in the composer field, faint, after another answer is picked
+    // (`session-question-dock-classic.tsx:195-200,689-700`, `opencode#67990`).
     let on = s.dock().custom_on(&k);
-    let shown_edit = match s.dock().typed.get(&k) {
-        Some(t) if on || t.text.is_empty() => t.clone(),
-        Some(t) => {
-            let mut blank = TextEdit::new("");
-            blank.focused = t.focused;
-            blank
-        }
-        None => TextEdit::new(""),
-    };
+    let shown_edit = s.dock().typed.get(&k).cloned().unwrap_or_else(|| TextEdit::new(""));
+    let has_text = !shown_edit.text.trim().is_empty();
+    let unchosen = !on && has_text;
+    let custom_chosen = on && has_text;
+    let mark_shown = shown_edit.focused || has_text;
     let (form_id, field_key) = (f.id.clone(), field.key.clone());
     let mut input = crate::style::field(&shown_edit, COMPOSER_INPUT)
         .key("q-input")
@@ -215,15 +214,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .label(answer_label())
         .dir(rune::Direction::Auto)
         .w_full()
-        .color(p.text)
+        .color(if unchosen { p.faint } else { p.text })
         .placeholder(answer_label(), p.faint)
         .caret(p.text, p.selection)
         .selection_style(p.field_selection);
     if live {
         input = input
-            // Pure accessor: Rune calls `on_edit` again after applying a key, paste or IME edit
-            // and before `on_input_change` marks `custom`, so clearing `!custom_on` text here
-            // would wipe the edit before `on_input_change` can run.
             .on_edit(move |s: &mut S| s.dock_mut().typed_mut(&form_id, &field_key))
             .on_focus_change(|s: &mut S, focused: bool, _tx: &mut Tx| {
                 if focused {
@@ -231,14 +227,15 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                     if let Some(f) = asking(s) {
                         let (tab, _) = place(s, &f);
                         let k = f.key(tab);
+                        let has_text = s.dock().typed.get(&k).is_some_and(|t| !t.text.trim().is_empty());
                         let d = dock(s, &f);
                         d.active_option = None;
-                        // Match official `session-question-dock-classic.tsx:677`: a hidden Classic
-                        // draft (`!custom_on`) starts blank when focused in composer mode.
-                        if !d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.is_empty()) {
-                            let e = d.typed_mut(&f.id, &f.fields[tab].key);
-                            *e = TextEdit::new("");
-                            e.focused = true;
+                        // Re-selecting a kept draft on focus/click (`session-question-dock-classic.tsx:700`).
+                        if has_text {
+                            d.custom.insert(k.clone());
+                            if !f.multi(tab) {
+                                d.picks.remove(&k);
+                            }
                         }
                     }
                 }
@@ -247,11 +244,16 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 let Some(f) = asking(s) else { return };
                 let (tab, _) = place(s, &f);
                 let k = f.key(tab);
-                let d = s.dock_mut();
-                d.custom.insert(k.clone());
-                d.active_option = None;
-                if !f.multi(tab) {
-                    d.picks.remove(&k);
+                let empty = s.dock().typed.get(&k).is_none_or(|t| t.text.is_empty());
+                let d = dock(s, &f);
+                if empty {
+                    d.custom.remove(&k);
+                } else {
+                    d.custom.insert(k.clone());
+                    d.active_option = None;
+                    if !f.multi(tab) {
+                        d.picks.remove(&k);
+                    }
                 }
             })
             .on_input_key(|s: &mut S, ev, tx| typed_key(s, ev, tx));
@@ -260,7 +262,50 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     }
     let input = crate::scroller::scroller(format!("q-input-scroll-{tab}"))
         .build::<S>(p, col().grow(1.0).min_w(0.0).max_h(FIELD_MAX_H), input);
-    let input_wrap = row().key("q-field").grow(1.0).shrink().min_w(0.0).min_h(28.0).pl(8.0).py(4.0).child(input);
+    // Custom answer mark button (`question-custom-mark`, `session-question-dock-classic.tsx:859-883`,
+    // `question-answer-composer.css:171-220`, `opencode#67990`): shown while editing or holding text.
+    let custom_mark = mark_shown.then(|| {
+        let can_toggle = live && has_text;
+        let btn = row()
+            .key("question-custom-mark")
+            .role(if multi { "checkbox" } else { "radio" })
+            .checked(custom_chosen)
+            .label_static(answer_label())
+            .ml(8.0)
+            .size(16.0, 28.0)
+            .center()
+            .self_start()
+            .focus_default(p)
+            .preserve_focus_on_press(true)
+            .child(option_mark(p, multi, custom_chosen));
+        if can_toggle {
+            btn.on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                let Some(f) = asking(s) else { return };
+                let (tab, _) = place(s, &f);
+                let k = f.key(tab);
+                let has_text = s.dock().typed.get(&k).is_some_and(|t| !t.text.trim().is_empty());
+                if !has_text {
+                    return;
+                }
+                let multi = f.multi(tab);
+                let d = dock(s, &f);
+                if multi && d.custom_on(&k) {
+                    d.custom.remove(&k);
+                } else {
+                    d.custom.insert(k.clone());
+                    d.active_option = None;
+                    if !multi {
+                        d.picks.remove(&k);
+                    }
+                }
+            })
+        } else {
+            btn.disabled(true).focusable(false)
+        }
+    });
+    let input_pl = if mark_shown { 6.0 } else { 8.0 };
+    let input_wrap = row().key("q-field").grow(1.0).shrink().min_w(0.0).min_h(28.0).pl(input_pl).py(4.0).child(input);
 
     let last = f.last(tab);
     let submit = submit_hint(s.dock_question_submit());
@@ -278,11 +323,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         .fill(if p.dark { p.layer1 } else { p.bg_base })
         .elevate(p.raised)
         .transition(fade())
+        .children(custom_mark)
         .child(input_wrap)
         .child(row().key("q-actions").child(advance_btn));
     if live {
         // Clicking empty space on the composer card (padding, gutter) focuses `q-input` at the
-        // end, matching the main session composer (`composer/mod.rs:367-379`).
+        // end and selects any kept draft (`session-question-dock-classic.tsx:700`).
         footer = footer
             .preserve_focus_on_press(true)
             .press_on_down()
@@ -290,11 +336,16 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
                 let Some(f) = asking(s) else { return };
                 let (tab, _) = place(s, &f);
                 let k = f.key(tab);
-                dock(s, &f).active_option = None;
+                let has_text = s.dock().typed.get(&k).is_some_and(|t| !t.text.trim().is_empty());
+                let multi = f.multi(tab);
                 s.composer_edit_mut().focused = false;
-                let d = s.dock_mut();
-                if !d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.is_empty()) {
-                    d.typed.remove(&k);
+                let d = dock(s, &f);
+                d.active_option = None;
+                if has_text {
+                    d.custom.insert(k.clone());
+                    if !multi {
+                        d.picks.remove(&k);
+                    }
                 }
                 let e = d.typed_mut(&f.id, &f.fields[tab].key);
                 if !e.focused {
@@ -412,7 +463,7 @@ fn composer_advance_button<S: DockHost>(p: &Pal, last: bool, label: &'static str
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(f) = asking(s) else { return false };
     let (tab, _) = place(s, &f);
-    let editing_here = editing(s, &f, tab);
+    let editing_here = editing(s, &f, tab) || tx.focused() == Some("q-input");
     if !editing_here && !focus_in_dock(tx.focused()) {
         return false;
     }
@@ -504,6 +555,26 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // Typing starts the custom answer, as typing anywhere starts the chat draft. Numbers and Space still pick
+    // (`packages/app/src/session/requests/session-question-dock-classic.tsx:451-457`, `opencode#67989`).
+    if let Key::Text(t) = &ev.key
+        && has_custom(field)
+        && t.chars().count() == 1
+        && !t.chars().any(char::is_control)
+        && !matches!(t.as_str(), " " | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+    {
+        tx.instant();
+        let d = dock(s, &f);
+        (d.active_option, d.keyboard) = (None, true);
+        enter_field(s, &f, tab);
+        let edit = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
+        let end = edit.text.len();
+        edit.set_selection(end, end);
+        edit.key(ev, None);
+        edit.mark_edited();
+        tx.focus("q-input", false);
+        return true;
+    }
     let digit = match &ev.key {
         Key::Text(t) if t.chars().count() == 1 => t.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1).map(|d| d as usize - 1),
         _ => None,
@@ -524,8 +595,13 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn enter_answer<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
+    let k = f.key(tab);
+    let has_typed = s.dock().custom_on(&k) && s.dock().typed.get(&k).is_some_and(|t| !t.text.trim().is_empty());
+    let editing_here = editing(s, f, tab) || tx.focused() == Some("q-input");
+    let in_list = tx.focused().is_some_and(|key| key.starts_with("q-options-") || key.starts_with("q-opt-"))
+        || (tx.focused().is_none() && !has_typed);
     let n = rows(&f.fields[tab]).len();
-    if let Some(i) = active_option(s, f, tab, n, editing(s, f, tab)) && !f.multi(tab) {
+    if in_list && let Some(i) = active_option(s, f, tab, n, editing_here) && !f.multi(tab) {
         select(s, f, tab, i);
     }
     next(s, f, tx);
@@ -583,7 +659,7 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let n = rows(&f.fields[tab]).len();
     if ev.key == Key::Up && !ev.mods.shift && !ev.mods.alt && n > 0 {
         let k = f.key(tab);
-        let at_top = s.dock().typed.get(&k).is_none_or(|t| t.anchor == t.focus && t.text[..t.focus].rfind('\n').is_none());
+        let at_top = s.dock().typed.get(&k).is_none_or(|t| !t.is_composing() && t.anchor == t.focus && t.text[..t.focus].rfind('\n').is_none());
         if at_top {
             stop_typing(s, &f, tab);
             let d = dock(s, &f);

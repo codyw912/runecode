@@ -594,6 +594,18 @@ impl SettingsHost for App {
         crate::page_sign_in::sign_out();
     }
 
+    fn on_server_shell_changed(&mut self, key: &ServerKey) {
+        let base = if *key == *crate::servers::runtime::active(self) {
+            match &*self.source {
+                crate::Source::Live { server, .. } => Some(server.base.as_str()),
+                crate::Source::Fixture => None,
+            }
+        } else {
+            None
+        };
+        crate::terminal::invalidate_terminal_shell(self, base);
+    }
+
     fn before_settings_open(&mut self) {
         self.close_picker(false);
         self.close_switcher(false);
@@ -616,6 +628,14 @@ impl SettingsHost for App {
         if matches!(*self.route, crate::Route::Session { .. }) {
             tx.focus("settings", tx.focus_visible());
         }
+    }
+
+    fn open_navigation_layout_editor(&mut self, tx: &mut Tx) {
+        crate::shell::navigation::layout_editor::open(self, tx);
+    }
+
+    fn migrate_new_navigation(&mut self) {
+        crate::shell::navigation::migrate::run(self);
     }
 
     fn on_settings_changed(&mut self) {

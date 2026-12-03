@@ -142,7 +142,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    if !s.settings.navigation_prototype() {
+    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) {
         return None;
     }
     let items = pins::visible_items(s);
@@ -463,7 +463,12 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
     })
     .flatten();
     let known = copy_sub.is_some();
-    let mut lines = vec![crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")))];
+    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
+    let subagent = crate::servers::runtime::with_server(s, &server, |s| s.session(&id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
+    let mut lines = vec![
+        crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
+        crate::session_menu::Line::Extra(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(known && !subagent && !regenerating)),
+    ];
     lines.extend(pins::menu_lines(s, &server, &id));
     if let Some(read_line) = read {
         lines.push(read_line);
@@ -486,7 +491,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
         match picked {
             Some("rename") => crate::session_menu::rename_dialog::open(s, &target),
             Some("close") => pins::close(s, &pin, tx),
-            Some(action @ ("export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
+            Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
             Some(menu_id) => {
                 pins::run_menu(s, &server, &id, menu_id);
