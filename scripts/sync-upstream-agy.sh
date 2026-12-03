@@ -356,7 +356,7 @@ echo "==> Phase 3: Running independent verification gate..."
 (
   cd "$WORKTREE_DIR"
   bash scripts/guardrails.sh
-  cargo check -p agent-gui
+  cargo check -p rune-agent-gui
   cargo check -p opencode-desktop
   cargo check -p session-view --examples
 )
@@ -387,7 +387,7 @@ ${TRIAGE_MD}
 
 ## Verification
 - [x] \`bash scripts/guardrails.sh\`
-- [x] \`cargo check -p agent-gui\`
+- [x] \`cargo check -p rune-agent-gui\`
 - [x] \`cargo check -p opencode-desktop\`
 - [x] \`cargo check -p session-view --examples\`
 

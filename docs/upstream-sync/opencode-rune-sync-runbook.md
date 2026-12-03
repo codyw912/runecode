@@ -36,7 +36,7 @@ Edit `docs/upstream-sync/divergence-policy.json` as `runecode` evolves:
 ### Shared boundary resolution rules
 
 - **`Cargo.toml`**: Keep `apps/agent-gui` in `[workspace] members` and `default-members`. Keep every `anomalyco/rune` dependency and `[patch.crates-io]` entry pinned to the **exact same `rev`** (enforced by `scripts/arch-check.sh`).
-- **`Cargo.lock`**: Do not hand-merge conflicts; regenerate with `cargo check -p agent-gui` / `cargo update --workspace`.
+- **`Cargo.lock`**: Do not hand-merge conflicts; regenerate with `cargo check -p rune-agent-gui` / `cargo update --workspace`.
 - **`apps/desktop/Cargo.toml`**: Keep the `agent-gui` path dependency alongside upstream updates.
 - **`apps/desktop/src/lib.rs`**: **High-risk semantic boundary.** Preserve the desktop wrapper wiring into the native `agent-gui` host. If upstream refactors startup/window lifecycle here in a way that requires a design decision, stop (`manual-stop`) rather than guessing.
 - **Packaging scripts & docs (`AGENTS.md`, `ARCHITECTURE.md`, `README.md`)**: Take upstream improvements while preserving fork-specific packaging and multi-harness references.
@@ -92,7 +92,7 @@ Every sync (fast-path CI or local `agy`) must pass:
 
 ```bash
 bash scripts/guardrails.sh
-cargo check -p agent-gui
+cargo check -p rune-agent-gui
 cargo check -p opencode-desktop
 cargo check -p session-view --examples
 ```
@@ -117,6 +117,6 @@ Follow `AGENTS.md`, `docs/harness-integrations.md`, `docs/upstream-sync/divergen
 2. Classify every incoming commit against `docs/upstream-sync/divergence-policy.json` into `take`, `adapt`, or `skip` (never pull back paths in `diverged_skip` or overwrite `fork_owned`).
 3. Choose `merge` if all commits are `take` or mechanical `adapt` with 0 `skip` commits; choose `cherry-pick` if some commits should be skipped; stop and report if `apps/desktop/src/lib.rs` <-> `apps/agent-gui` needs a human architectural decision.
 4. Apply the sync on a dedicated branch `sync/opencode-rune-<10-char-sha>` (never push directly to `dev`), keeping every `anomalyco/rune` pin in `Cargo.toml` synchronized.
-5. Verify with `bash scripts/guardrails.sh`, `cargo check -p agent-gui`, `cargo check -p opencode-desktop`, and `cargo check -p session-view --examples` (do NOT add or run automated tests).
+5. Verify with `bash scripts/guardrails.sh`, `cargo check -p rune-agent-gui`, `cargo check -p opencode-desktop`, and `cargo check -p session-view --examples` (do NOT add or run automated tests).
 6. Open or update a DRAFT pull request against `dev` with the commit triage summary, verification outcomes, and manual smoke-check checklist from `docs/harness-integrations.md`.
 ```
