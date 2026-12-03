@@ -1,0 +1,300 @@
+name: Upstream Sync (anomalyco/opencode-rune)
+
+# Hybrid soft-fork upstream sync radar & verifier for codyw912/runecode.
+#
+# Uses docs/upstream-sync/divergence-policy.json + scripts/upstream-rune-radar.mjs to classify
+# new commits from anomalyco/opencode-rune:
+#   - Fast path (clean & non-diverged): merges on sync/opencode-rune-<short-sha>,
+#     runs scripts/guardrails.sh + Rust cargo check, and opens/updates a DRAFT PR.
+#   - Diverged / boundary / conflict path: opens or updates a single deduplicated
+#     Triage Issue with the commit layer breakdown and exact local `agy -p` commands
+#     (`bash scripts/sync-upstream-agy.sh`).
+#
+# Full runbook: docs/upstream-sync/opencode-rune-sync-runbook.md
+
+on:
+  schedule:
+    # Weekday radar poll (Mon-Fri 14:00 UTC) so upstream changes are caught automatically.
+    - cron: "0 14 * * 1-5"
+  push:
+    branches: [dev]
+    tags: ["v*"]
+  release:
+    types: [published]
+  repository_dispatch:
+    types: [upstream-opencode-rune-sync]
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Branch or tag on anomalyco/opencode-rune to sync from
+        required: false
+        default: dev
+        type: string
+      create_draft_pr:
+        description: Push sync branch and open/update a draft PR on the clean fast path
+        required: false
+        default: true
+        type: boolean
+      allow_boundary_merge:
+        description: Attempt automatic merge even when boundary_review files changed upstream
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-opencode-rune-sync
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  POLICY_FILE: docs/upstream-sync/divergence-policy.json
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      upstream_url: ${{ steps.detect.outputs.upstream_url }}
+      upstream_ref: ${{ steps.detect.outputs.upstream_ref }}
+      target_branch: ${{ steps.detect.outputs.target_branch }}
+      upstream_sha: ${{ steps.detect.outputs.upstream_sha }}
+      short_sha: ${{ steps.detect.outputs.short_sha }}
+      behind_count: ${{ steps.detect.outputs.behind_count }}
+      needs_agy_triage: ${{ steps.detect.outputs.needs_agy_triage }}
+      rune_rev_changed: ${{ steps.detect.outputs.rune_rev_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: dev
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Classify upstream commits against divergence-policy.json
+        id: detect
+        env:
+          INPUT_REF: ${{ inputs.upstream_ref || github.event.client_payload.upstream_ref || '' }}
+          ALLOW_BOUNDARY: ${{ inputs.allow_boundary_merge == true }}
+        run: |
+          set -euo pipefail
+          eval "$(node -e '
+            const fs = require("fs");
+            const p = JSON.parse(fs.readFileSync(process.env.POLICY_FILE, "utf8"));
+            const q = (s) => JSON.stringify(String(s ?? ""));
+            console.log("UPSTREAM_URL=" + q(p.upstream_url));
+            console.log("POLICY_REF=" + q(p.upstream_ref || "dev"));
+          ')"
+
+          UPSTREAM_REF="${INPUT_REF:-$POLICY_REF}"
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_REF"
+
+          RADAR_ARGS=(
+            --base HEAD
+            --upstream FETCH_HEAD
+            --upstream-ref "$UPSTREAM_REF"
+            --policy "$POLICY_FILE"
+            --md-out /tmp/upstream-radar-report.md
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [ "$ALLOW_BOUNDARY" = "true" ]; then
+            RADAR_ARGS+=(--allow-boundary)
+          fi
+
+          node scripts/upstream-rune-radar.mjs "${RADAR_ARGS[@]}"
+          cat /tmp/upstream-radar-report.md >> "$GITHUB_STEP_SUMMARY"
+
+  sync-or-triage:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.behind_count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      UPSTREAM_URL: ${{ needs.check-upstream.outputs.upstream_url }}
+      UPSTREAM_REF: ${{ needs.check-upstream.outputs.upstream_ref }}
+      TARGET_BRANCH: ${{ needs.check-upstream.outputs.target_branch }}
+      UPSTREAM_SHA: ${{ needs.check-upstream.outputs.upstream_sha }}
+      SHORT_SHA: ${{ needs.check-upstream.outputs.short_sha }}
+      BEHIND_COUNT: ${{ needs.check-upstream.outputs.behind_count }}
+      NEEDS_AGY_TRIAGE: ${{ needs.check-upstream.outputs.needs_agy_triage }}
+      RUNE_REV_CHANGED: ${{ needs.check-upstream.outputs.rune_rev_changed }}
+      CREATE_DRAFT_PR: ${{ inputs.create_draft_pr != false }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TARGET_BRANCH }}
+          fetch-depth: 0
+
+      - name: Fetch upstream and generate radar report
+        run: |
+          set -euo pipefail
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_REF"
+          node scripts/upstream-rune-radar.mjs \
+            --base "origin/${TARGET_BRANCH}" \
+            --upstream "$UPSTREAM_SHA" \
+            --upstream-ref "$UPSTREAM_REF" \
+            --policy "$POLICY_FILE" \
+            --md-out /tmp/upstream-radar-report.md
+
+      - name: Attempt clean fast-path merge
+        id: merge
+        if: env.NEEDS_AGY_TRIAGE == 'false'
+        run: |
+          set -euo pipefail
+          SYNC_BRANCH="sync/opencode-rune-${SHORT_SHA}"
+          echo "sync_branch=${SYNC_BRANCH}" >> "$GITHUB_OUTPUT"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$SYNC_BRANCH" "origin/${TARGET_BRANCH}"
+
+          if git merge --no-ff --no-commit "$UPSTREAM_SHA"; then
+            git commit -m "chore(sync): merge anomalyco/opencode-rune@${SHORT_SHA} into ${TARGET_BRANCH}"
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only --diff-filter=U > /tmp/merge-conflicts.txt || true
+            git merge --abort || true
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install native Linux build dependencies
+        if: steps.merge.outputs.status == 'clean'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake pkg-config nasm \
+            libfontconfig1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcb1-dev libdbus-1-dev libudev-dev libssl-dev
+
+      - name: Install Rust toolchain
+        if: steps.merge.outputs.status == 'clean'
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.merge.outputs.status == 'clean'
+        with:
+          key: upstream-sync-check-linux
+          save-if: true
+
+      - name: Verify guardrails and Rust builds
+        id: verify
+        if: steps.merge.outputs.status == 'clean'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          bash scripts/guardrails.sh
+          cargo check -p agent-gui
+          cargo check -p opencode-desktop
+          cargo check -p session-view --examples
+
+      - name: Push sync branch and open or update draft PR (fast path)
+        if: steps.merge.outputs.status == 'clean' && steps.verify.outcome == 'success' && env.CREATE_DRAFT_PR == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_BRANCH: ${{ steps.merge.outputs.sync_branch }}
+        run: |
+          set -euo pipefail
+          git fetch origin "+refs/heads/${SYNC_BRANCH}:refs/remotes/origin/${SYNC_BRANCH}" 2>/dev/null || true
+          git push --force-with-lease -u origin "$SYNC_BRANCH"
+
+          RADAR_MD="$(cat /tmp/upstream-radar-report.md)"
+          PR_TITLE="chore(sync): merge anomalyco/opencode-rune@${SHORT_SHA} into ${TARGET_BRANCH}"
+          PR_BODY="$(cat <<EOF
+          Automated fast-path upstream sync from \`anomalyco/opencode-rune@${UPSTREAM_REF}\` (\`${SHORT_SHA}\`).
+          No fork-boundary or diverged paths were modified upstream.
+
+          ${RADAR_MD}
+
+          ## Verification
+          - [x] \`bash scripts/guardrails.sh\`
+          - [x] \`cargo check -p agent-gui\`
+          - [x] \`cargo check -p opencode-desktop\`
+          - [x] \`cargo check -p session-view --examples\`
+
+          ## Manual Smoke-Check (\`docs/harness-integrations.md\`)
+          - [ ] Launch on a machine without OpenCode installed
+          - [ ] Send two turns in the same project thread and confirm tool result continuity
+          - [ ] Approve and deny a tool request and verify filesystem effects
+          - [ ] Cancel mid-turn and reopen the thread to verify native session binding
+          EOF
+          )"
+
+          EXISTING_PR="$(gh pr list --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+          else
+            gh pr create --draft --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
+          fi
+
+      - name: Open or update deduplicated Triage Issue for local agy run
+        if: >-
+          env.NEEDS_AGY_TRIAGE == 'true' ||
+          steps.merge.outputs.status == 'conflict' ||
+          (steps.merge.outputs.status == 'clean' && steps.verify.outcome != 'success')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_STATUS: ${{ steps.merge.outputs.status || 'skipped-policy' }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome || 'skipped' }}
+        run: |
+          set -euo pipefail
+          gh label create "upstream-sync" --description "Upstream sync triage from anomalyco/opencode-rune" --color "1D76DB" 2>/dev/null || true
+
+          REASON="Upstream commits touch shared fork-boundary or diverged paths defined in \`docs/upstream-sync/divergence-policy.json\`."
+          CONFLICT_BLOCK=""
+          if [ "$MERGE_STATUS" = "conflict" ]; then
+            REASON="Automatic fast-path merge hit Git merge conflicts."
+            if [ -s /tmp/merge-conflicts.txt ]; then
+              CONFLICT_BLOCK=$'\n#### Merge Conflicts\n'"$(sed 's/^/- `/' /tmp/merge-conflicts.txt | sed 's/$/`/')"
+            fi
+          elif [ "$VERIFY_OUTCOME" != "skipped" ] && [ "$VERIFY_OUTCOME" != "success" ]; then
+            REASON="Automatic fast-path merge succeeded, but \`scripts/guardrails.sh\` or \`cargo check\` failed (see workflow run logs)."
+          fi
+
+          RADAR_MD="$(cat /tmp/upstream-radar-report.md)"
+          ISSUE_TITLE="Upstream Sync Triage: anomalyco/opencode-rune@${SHORT_SHA} (${BEHIND_COUNT} commits)"
+          ISSUE_BODY="$(cat <<EOF
+          **Reason for local \`agy\` triage:** ${REASON}
+          **Workflow run:** ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+          ${CONFLICT_BLOCK}
+
+          ### Run Locally with \`agy -p\`
+
+          1. Read-only triage first (classifies each commit as \`take\` / \`adapt\` / \`skip\`):
+          \`\`\`bash
+          bash scripts/sync-upstream-agy.sh --triage-only --ref ${UPSTREAM_SHA}
+          \`\`\`
+
+          2. Apply in an isolated git worktree, run \`scripts/guardrails.sh\` + \`cargo check\`, and open a draft PR:
+          \`\`\`bash
+          bash scripts/sync-upstream-agy.sh --ref ${UPSTREAM_SHA} --draft-pr
+          \`\`\`
+
+          - Policy file: \`docs/upstream-sync/divergence-policy.json\`
+          - Runbook: \`docs/upstream-sync/opencode-rune-sync-runbook.md\`
+
+          ---
+
+          ${RADAR_MD}
+          EOF
+          )"
+
+          EXISTING_ISSUE="$(gh issue list --state open --label "upstream-sync" --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue edit "$EXISTING_ISSUE" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+            echo "Updated open upstream-sync triage issue #${EXISTING_ISSUE}." >> "$GITHUB_STEP_SUMMARY"
+          else
+            NEW_URL="$(gh issue create --label "upstream-sync" --title "$ISSUE_TITLE" --body "$ISSUE_BODY")"
+            echo "Opened upstream-sync triage issue: ${NEW_URL}" >> "$GITHUB_STEP_SUMMARY"
+          fi

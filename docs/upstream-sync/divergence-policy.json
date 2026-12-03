@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "upstream_repo": "anomalyco/opencode-rune",
+  "upstream_url": "https://github.com/anomalyco/opencode-rune.git",
+  "upstream_ref": "dev",
+  "target_branch": "dev",
+  "notes": [
+    "Single source of truth for classifying upstream anomalyco/opencode-rune changes in both GitHub Actions (.github/workflows/upstream-opencode-rune-sync.yml) and local agy runs (scripts/sync-upstream-agy.sh).",
+    "Add path prefixes to `diverged_skip` as runecode intentionally diverges from specific upstream features or surfaces so neither CI nor agy pulls them back."
+  ],
+  "tiers": {
+    "foundation_take": [
+      "crates/",
+      "rust-toolchain.toml",
+      ".cargo/",
+      "vendor/"
+    ],
+    "selective_triage": [
+      "features/",
+      "plugins/",
+      "scripts/",
+      "docs/upstream-sync/"
+    ],
+    "boundary_review": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "AGENTS.md",
+      "ARCHITECTURE.md",
+      "README.md",
+      "apps/desktop/Cargo.toml",
+      "apps/desktop/src/lib.rs",
+      "apps/desktop/scripts/build-app.sh",
+      "apps/desktop/scripts/package-linux.sh",
+      "apps/installer/scripts/package.ps1"
+    ],
+    "fork_owned": [
+      "apps/agent-gui/",
+      "docs/harness-integrations.md",
+      "server-plugins/",
+      "docs/upstream-sync/divergence-policy.json",
+      "docs/upstream-sync/opencode-rune-sync-runbook.md",
+      "scripts/sync-upstream-agy.sh",
+      "scripts/upstream-rune-radar.mjs",
+      ".github/workflows/upstream-opencode-rune-sync.yml"
+    ],
+    "diverged_skip": []
+  }
+}
