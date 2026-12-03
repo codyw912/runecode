@@ -128,7 +128,7 @@ jobs:
       BEHIND_COUNT: ${{ needs.check-upstream.outputs.behind_count }}
       NEEDS_AGY_TRIAGE: ${{ needs.check-upstream.outputs.needs_agy_triage }}
       RUNE_REV_CHANGED: ${{ needs.check-upstream.outputs.rune_rev_changed }}
-      CREATE_DRAFT_PR: ${{ inputs.create_draft_pr != false }}
+      CREATE_DRAFT_PR: ${{ github.event_name != 'workflow_dispatch' || inputs.create_draft_pr }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,11 +231,11 @@ jobs:
           EOF
           )"
 
-          EXISTING_PR="$(gh pr list --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --json number --jq '.[0].number // empty')"
+          EXISTING_PR="$(gh pr list -R "$GITHUB_REPOSITORY" --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING_PR" ]; then
-            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+            gh pr edit -R "$GITHUB_REPOSITORY" "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
           else
-            gh pr create --draft --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
+            gh pr create -R "$GITHUB_REPOSITORY" --draft --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
           fi
 
       - name: Open or update deduplicated Triage Issue for local agy run
@@ -249,7 +249,7 @@ jobs:
           VERIFY_OUTCOME: ${{ steps.verify.outcome || 'skipped' }}
         run: |
           set -euo pipefail
-          gh label create "upstream-sync" --description "Upstream sync triage from anomalyco/opencode-rune" --color "1D76DB" 2>/dev/null || true
+          gh label create "upstream-sync" -R "$GITHUB_REPOSITORY" --description "Upstream sync triage from anomalyco/opencode-rune" --color "1D76DB" --force
 
           REASON="Upstream commits touch shared fork-boundary or diverged paths defined in \`docs/upstream-sync/divergence-policy.json\`."
           CONFLICT_BLOCK=""
@@ -290,11 +290,11 @@ jobs:
           EOF
           )"
 
-          EXISTING_ISSUE="$(gh issue list --state open --label "upstream-sync" --json number --jq '.[0].number // empty')"
+          EXISTING_ISSUE="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --label "upstream-sync" --json number --jq '.[0].number // empty')"
           if [ -n "$EXISTING_ISSUE" ]; then
-            gh issue edit "$EXISTING_ISSUE" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
+            gh issue edit -R "$GITHUB_REPOSITORY" "$EXISTING_ISSUE" --title "$ISSUE_TITLE" --body "$ISSUE_BODY"
             echo "Updated open upstream-sync triage issue #${EXISTING_ISSUE}." >> "$GITHUB_STEP_SUMMARY"
           else
-            NEW_URL="$(gh issue create --label "upstream-sync" --title "$ISSUE_TITLE" --body "$ISSUE_BODY")"
+            NEW_URL="$(gh issue create -R "$GITHUB_REPOSITORY" --label "upstream-sync" --title "$ISSUE_TITLE" --body "$ISSUE_BODY")"
             echo "Opened upstream-sync triage issue: ${NEW_URL}" >> "$GITHUB_STEP_SUMMARY"
           fi

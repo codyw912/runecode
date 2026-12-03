@@ -399,15 +399,19 @@ ${TRIAGE_MD}
 EOF
 )"
 
-  (
-    cd "$ROOT"
-    EXISTING_PR="$(gh pr list --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --json number --jq '.[0].number // empty' 2>/dev/null || true)"
-    if [[ -n "$EXISTING_PR" ]]; then
-      gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
-    else
-      gh pr create --draft --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
-    fi
-  )
+  ORIGIN_REPO="$(node -e '
+    const u = process.argv[1].trim().replace(/\.git$/, "");
+    const m = u.match(/github\.com[:\/]([^\/]+\/[^\/]+)$/);
+    if (!m) process.exit(1);
+    console.log(m[1]);
+  ' "$(git -C "$ROOT" remote get-url origin)")"
+
+  EXISTING_PR="$(gh pr list -R "$ORIGIN_REPO" --head "$SYNC_BRANCH" --base "$TARGET_BRANCH" --json number --jq '.[0].number // empty' 2>/dev/null || true)"
+  if [[ -n "$EXISTING_PR" ]]; then
+    gh pr edit -R "$ORIGIN_REPO" "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+  else
+    gh pr create -R "$ORIGIN_REPO" --draft --base "$TARGET_BRANCH" --head "$SYNC_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
+  fi
 else
   echo "Branch '${SYNC_BRANCH}' is ready locally. Re-run with --draft-pr or push manually when ready."
 fi
